@@ -16,6 +16,7 @@
 #include "fd.hpp"
 #include "exception.hpp"
 
+#include <climits>
 #include <cstring>
 
 #include <sys/mman.h>

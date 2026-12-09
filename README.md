@@ -403,6 +403,27 @@ $ cb status
 
 <br>
 
+### Desktop Clipboard Integration
+
+CB integrates your desktop clipboard with the default clipboard, `0`.
+
+On Wayland compositors that advertise `ext_data_control_v1` or `zwlr_data_control_v1`, CB reads and writes the desktop clipboard without opening a window or taking keyboard focus. CB prefers `ext_data_control_v1` when both protocols are available. By default, native Wayland reads take priority over X11.
+
+On Linux, Wayland background imports use clipboard-change notifications instead of polling when a data-control protocol is available. The daemon keeps one connection open and imports new selections as they arrive. X11 fallback still checks for changes every two seconds. `cb show` and `cb paste` also refresh the default clipboard immediately.
+
+If neither data-control protocol is available, background imports can still use X11 when available, but never use the focus-taking Wayland fallback. Legacy foreground Wayland clipboard access may still require a temporary focused window.
+
+| Compositor | `ext_data_control_v1` | `zwlr_data_control_v1` |
+| --- | --- | --- |
+| Sway, Hyprland, niri, COSMIC, labwc | Yes | Yes |
+| KWin (KDE) | Yes | No |
+| Wayfire, river, phoc | No | Yes |
+| Mutter (GNOME) | No | No |
+
+Mutter implements neither protocol, so on GNOME the behavior described above for unsupported compositors applies.
+
+<br>
+
 ### <img src="documentation/readme-assets/TheBasics.png" alt="The Basics" height=25px />
 
 Add a number to the end of your action to choose which temporary clipboard you want to use (the default is 0). Or, add `_` to use a persistent clipboard instead.

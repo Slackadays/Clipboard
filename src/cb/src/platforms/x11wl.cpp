@@ -26,12 +26,17 @@ constexpr auto symbolSetX11Clipboard = "setX11Clipboard";
 
 constexpr auto objectWayland = "libcbwayland.so";
 constexpr auto symbolGetWaylandClipboard = "getWaylandClipboard";
+constexpr auto symbolGetWaylandClipboardNoFocus = "getWaylandClipboardNoFocus";
 constexpr auto symbolSetWaylandClipboard = "setWaylandClipboard";
+constexpr auto symbolHasWaylandDataControl = "hasWaylandDataControl";
+constexpr auto symbolWatchWaylandClipboard = "watchWaylandClipboard";
 
 const bool GUIClipboardSupportsCut = true;
 
 using getClipboard_t = void* (*)(void*);
 using setClipboard_t = bool (*)(void*);
+using hasDataControl_t = bool (*)();
+using watchClipboard_t = bool (*)(void*);
 
 static void x11wlClipboardFailure(const char* object) {
     if (auto required = envVarIsTrue("CLIPBOARD_REQUIREX11"); object == objectX11 && required) {
@@ -86,18 +91,22 @@ static bool dynamicSetGUIClipboard(const char* object, const char* symbol, const
     return dynamicCall<setClipboard_t>(object, symbol, ptr);
 }
 
-ClipboardContent getGUIClipboard(const std::string& requested_mime) {
+bool supportsWaylandClipboardDataControl() {
+    if (envVarIsTrue("CLIPBOARD_REQUIREX11")) return false;
+    auto sessionType = getenv("XDG_SESSION_TYPE");
+    if (!getenv("WAYLAND_DISPLAY") && !getenv("WAYLAND_SOCKET") && (!sessionType || strcmp(sessionType, "wayland"))) return false;
+    return dynamicCall<hasDataControl_t>(objectWayland, symbolHasWaylandDataControl);
+}
+
+static ClipboardContent getGUIClipboardInternal(const std::string& requested_mime, const char* waylandSymbol) {
     try {
         ClipboardContent clipboard;
         std::string mime(requested_mime);
 
-        if (clipboard.type() == ClipboardContentType::Empty) {
-            clipboard = dynamicGetGUIClipboard(objectX11, symbolGetX11Clipboard, mime);
-        }
+        if (supportsWaylandClipboardDataControl()) return dynamicGetGUIClipboard(objectWayland, symbolGetWaylandClipboardNoFocus, mime);
 
-        if (clipboard.type() == ClipboardContentType::Empty) {
-            clipboard = dynamicGetGUIClipboard(objectWayland, symbolGetWaylandClipboard, mime);
-        }
+        clipboard = dynamicGetGUIClipboard(objectX11, symbolGetX11Clipboard, mime);
+        if (clipboard.type() == ClipboardContentType::Empty) clipboard = dynamicGetGUIClipboard(objectWayland, waylandSymbol, mime);
 
         return clipboard;
 
@@ -105,6 +114,22 @@ ClipboardContent getGUIClipboard(const std::string& requested_mime) {
         debugStream << "Error getting clipboard data: " << e.what() << std::endl;
         return {};
     }
+}
+
+ClipboardContent getGUIClipboard(const std::string& requested_mime) {
+    return getGUIClipboardInternal(requested_mime, symbolGetWaylandClipboard);
+}
+
+ClipboardContent getGUIClipboardNoFocus(const std::string& requested_mime) {
+    return getGUIClipboardInternal(requested_mime, symbolGetWaylandClipboardNoFocus);
+}
+
+bool watchGUIClipboard(const GuiClipboardChangeCallback& onChange) {
+    WatchGuiContext context {
+            .requested_mime = preferred_mime,
+            .on_change = onChange,
+    };
+    return dynamicCall<watchClipboard_t>(objectWayland, symbolWatchWaylandClipboard, &context);
 }
 
 void writeToGUIClipboard(const ClipboardContent& clipboard) {

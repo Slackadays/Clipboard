@@ -49,6 +49,10 @@ int main(int argc, char* argv[]) {
         setupGUIClipboardDaemon();
         syncWithRemoteClipboard();
         if (action != Action::Info) path.getLock();
+        if (action == Action::Show || action == Action::Paste) {
+            path = Clipboard(clipboard_name, clipboard_entry);
+            syncWithGUIClipboard();
+        }
 #else
         if (action != Action::Info) path.getLock();
         syncWithExternalClipboards();

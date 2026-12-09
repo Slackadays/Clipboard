@@ -515,6 +515,11 @@ extern Message internal_error_message;
 extern Message cb_config_message;
 
 extern ClipboardContent getGUIClipboard(const std::string& requested_mime);
+#if defined(__linux__) && !defined(__ANDROID__)
+extern ClipboardContent getGUIClipboardNoFocus(const std::string& requested_mime);
+extern bool supportsWaylandClipboardDataControl();
+extern bool watchGUIClipboard(const GuiClipboardChangeCallback& onChange);
+#endif
 extern void writeToGUIClipboard(const ClipboardContent& clipboard);
 extern const bool GUIClipboardSupportsCut;
 extern bool playAsyncSoundEffect(const std::valarray<short>& samples);
