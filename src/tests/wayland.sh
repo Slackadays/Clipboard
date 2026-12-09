@@ -29,6 +29,15 @@ cb copy "Some text"
 
 assert_equals "Some text" "$(wl-paste)"
 
+if [ "$CLIPBOARD_REQUIREX11" = "0" ]
+then
+    expected="Background import from Wayland"
+    wl-copy -t text/plain "$expected"
+    sleep 3
+    output="$(cb show 2>&1)"
+    content_is_shown "$output" "$expected"
+fi
+
 unset CLIPBOARD_FORCETTY
 
 cb copy < ../TurnYourClipboardUp.png

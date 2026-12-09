@@ -14,6 +14,7 @@
     You should have received a copy of the GNU General Public License
     along with this program.  If not, see <https://www.gnu.org/licenses/>.*/
 
+#include "data_control.hpp"
 #include "fd.hpp"
 #include "objects/all.hpp"
 
@@ -78,8 +79,8 @@ public:
 
         kill(getppid(), SIGUSR1);
 
-        //while (!m_dataSource.isCancelled())
-            m_display.dispatch();
+        // while (!m_dataSource.isCancelled())
+        m_display.dispatch();
     }
 };
 
@@ -119,13 +120,27 @@ static ClipboardContent getWaylandClipboardInternal(const std::string& requested
 
 static bool setWaylandClipboardInternal(const WriteGuiContext& context) {
     context.forker.fork([&]() {
-        PasteDaemon daemon {context.clipboard};
-        daemon.run();
+        if (!WaylandDataControl::serveClipboard(context.clipboard)) {
+            PasteDaemon daemon {context.clipboard};
+            daemon.run();
+        }
     });
     return waitForSuccessSignal();
 }
 
 extern "C" {
+extern bool hasWaylandDataControl() noexcept {
+    try {
+        return WaylandDataControl::available();
+    } catch (const std::exception& e) {
+        debugStream << "Error checking Wayland data-control support: " << e.what() << std::endl;
+        return false;
+    } catch (...) {
+        debugStream << "Unknown error checking Wayland data-control support" << std::endl;
+        return false;
+    }
+}
+
 extern void* getWaylandClipboard(void* ptr) noexcept {
     try {
         std::string requested_mime(*reinterpret_cast<std::string*>(ptr));
@@ -137,6 +152,34 @@ extern void* getWaylandClipboard(void* ptr) noexcept {
     } catch (...) {
         debugStream << "Unknown error getting clipboard data" << std::endl;
         return nullptr;
+    }
+}
+
+extern void* getWaylandClipboardNoFocus(void* ptr) noexcept {
+    try {
+        std::string requested_mime(*reinterpret_cast<std::string*>(ptr));
+        auto clipboard = std::make_unique<ClipboardContent>(WaylandDataControl::readClipboard(requested_mime));
+        return clipboard.release();
+    } catch (const std::exception& e) {
+        debugStream << "Error getting Wayland clipboard without focus: " << e.what() << std::endl;
+        return nullptr;
+    } catch (...) {
+        debugStream << "Unknown error getting Wayland clipboard without focus" << std::endl;
+        return nullptr;
+    }
+}
+
+extern bool watchWaylandClipboard(void* ptr) noexcept {
+    try {
+        const auto& context = *static_cast<const WatchGuiContext*>(ptr);
+        WaylandDataControl::watchClipboard(context);
+        return true;
+    } catch (const std::exception& e) {
+        debugStream << "Error watching Wayland clipboard: " << e.what() << std::endl;
+        return false;
+    } catch (...) {
+        debugStream << "Unknown error watching Wayland clipboard" << std::endl;
+        return false;
     }
 }
 

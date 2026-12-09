@@ -15,6 +15,7 @@
     along with this program.  If not, see <https://www.gnu.org/licenses/>.*/
 #include "clipboard.hpp"
 #include <climits>
+#include <clipboard/utils.hpp>
 #include <fstream>
 #include <openssl/sha.h>
 
@@ -26,6 +27,9 @@
 
 #if defined(UNIX_OR_UNIX_LIKE)
 #include <unistd.h>
+#endif
+#if defined(__linux__)
+#include <sys/file.h>
 #endif
 
 bool isARemoteSession() {
@@ -232,20 +236,28 @@ void syncWithRemoteClipboard(bool force) {
     }
 }
 
-void syncWithGUIClipboard(bool force) {
+static void importGUIClipboard(const ClipboardContent& content) {
     using enum ClipboardContentType;
+    if (content.type() == Text) {
+        convertFromGUIClipboard(content.text());
+        copying.mime = !content.mime().empty() ? content.mime() : inferMIMEType(content.text()).value_or("text/plain");
+    } else if (content.type() == Paths) {
+        convertFromGUIClipboard(content.paths());
+        copying.mime = "text/uri-list";
+    }
+}
+
+void syncWithGUIClipboard(bool force) {
     if ((!isAClearingAction() && clipboard_name == constants.default_clipboard_name && clipboard_entry == constants.default_clipboard_entry && action != Action::Status)
         || force) { // exclude Status because it does this manually
         ClipboardContent content;
         if (envVarIsTrue("CLIPBOARD_NOGUI")) return;
+#if defined(__linux__) && !defined(__ANDROID__)
+        content = getGUIClipboardNoFocus(preferred_mime);
+#else
         content = getGUIClipboard(preferred_mime);
-        if (content.type() == Text) {
-            convertFromGUIClipboard(content.text());
-            copying.mime = !content.mime().empty() ? content.mime() : inferMIMEType(content.text()).value_or("text/plain");
-        } else if (content.type() == Paths) {
-            convertFromGUIClipboard(content.paths());
-            copying.mime = "text/uri-list";
-        }
+#endif
+        importGUIClipboard(content);
     }
 }
 
@@ -320,6 +332,17 @@ void updateExternalClipboards(bool force) {
 void setupGUIClipboardDaemon() {
     if (envVarIsTrue("CLIPBOARD_NOGUI")) return;
 
+#if defined(__linux__) && !defined(__ANDROID__)
+    auto sessionType = getenv("XDG_SESSION_TYPE");
+    auto waylandSession = sessionType ? !strcmp(sessionType, "wayland") : getenv("WAYLAND_DISPLAY") != nullptr;
+    auto x11Display = getenv("DISPLAY");
+    auto waylandDataControl = supportsWaylandClipboardDataControl();
+    if (waylandSession && (!x11Display || !*x11Display) && !waylandDataControl) {
+        // Do not poll Wayland's focus-requiring core clipboard protocol in the background.
+        return;
+    }
+#endif
+
 #if defined(UNIX_OR_UNIX_LIKE)
     auto pid = fork();
     if (pid > 0) return;
@@ -337,50 +360,57 @@ void setupGUIClipboardDaemon() {
     }
 
 #if defined(__linux__)
-    // check if there is already a cb daemon by checking /proc for a process which has an exe symlink entry that points to a binary called "cb" and which does not have stdin or stdout file descriptors
-    // that point to a tty
-
-    for (const auto& entry : fs::directory_iterator("/proc")) {
-        try {
-            if (!fs::is_directory(entry)) continue;
-            auto exe = entry.path() / "exe";
-            if (!fs::exists(exe)) continue;
-            auto exeTarget = fs::read_symlink(exe);
-            if (exeTarget.filename() != "cb") continue;
-            auto fd = entry.path() / "fd";
-
-            auto pointsToFilesystemObject = [](const fs::path& path) {
-                auto target = fs::read_symlink(path);
-                if (fs::is_directory(target) || fs::is_regular_file(target)) return true;
-                return false;
-            };
-
-            if (fs::exists(fd / "0") && !pointsToFilesystemObject(fd / "0")) continue;
-            if (fs::exists(fd / "1") && !pointsToFilesystemObject(fd / "1")) continue;
-            if (fs::exists(fd / "2") && !pointsToFilesystemObject(fd / "2")) continue;
-
-            // found a cb daemon
-            _exit(EXIT_SUCCESS);
-        } catch (...) {}
+    auto daemonLockPath = Clipboard(std::string(constants.default_clipboard_name)).metadata / ".gui-sync.lock";
+    auto daemonLock = open(daemonLockPath.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (daemonLock == -1) {
+        perror("open GUI clipboard daemon lock");
+        _exit(EXIT_FAILURE);
+    }
+    if (flock(daemonLock, LOCK_EX | LOCK_NB) == -1) {
+        if (errno == EWOULDBLOCK) _exit(EXIT_SUCCESS);
+        perror("lock GUI clipboard daemon");
+        _exit(EXIT_FAILURE);
     }
 #endif
 
-    close(STDIN_FILENO);
-    close(STDOUT_FILENO);
-    close(STDERR_FILENO);
+    auto nullFd = open("/dev/null", O_RDWR);
+    if (nullFd == -1) {
+        perror("open /dev/null");
+        _exit(EXIT_FAILURE);
+    }
+    for (auto fd : {STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO}) {
+        if (dup2(nullFd, fd) == -1) {
+            perror("redirect GUI clipboard daemon");
+            _exit(EXIT_FAILURE);
+        }
+    }
+    if (nullFd > STDERR_FILENO) close(nullFd);
 
 #elif defined(_WIN32) | defined(_WIN64)
 
 #endif
 
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (waylandDataControl) {
+        path = Clipboard(std::string(constants.default_clipboard_name));
+        auto success = watchGUIClipboard([](const ClipboardContent& content) {
+            if (!fs::exists(path)) return false;
+            if (content.type() == ClipboardContentType::Empty) return true;
+            path.getLock();
+            ArmedGuard unlock {[] { path.releaseLock(); }};
+            path = Clipboard(std::string(constants.default_clipboard_name));
+            importGUIClipboard(content);
+            return true;
+        });
+        exit(success ? EXIT_SUCCESS : EXIT_FAILURE);
+    }
+#endif
+
     while (fs::exists(path)) {
         path.getLock();
+        path = Clipboard(std::string(constants.default_clipboard_name));
         syncWithGUIClipboard(true);
         path.releaseLock();
-
-        if (auto res = getenv("XDG_SESSION_TYPE"); res && !strcmp(res, "wayland")) {
-            exit(EXIT_SUCCESS);
-        } // Skip daemon on Wayland for now
 
         std::this_thread::sleep_for(std::chrono::milliseconds(2000));
         path = Clipboard(std::string(constants.default_clipboard_name));

@@ -17,6 +17,7 @@
 
 #include <clipboard/fork.hpp>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <variant>
@@ -86,6 +87,13 @@ public:
 struct WriteGuiContext {
     const Forker& forker;
     const ClipboardContent& clipboard;
+};
+
+using GuiClipboardChangeCallback = std::function<bool(const ClipboardContent&)>;
+
+struct WatchGuiContext {
+    const std::string& requested_mime;
+    const GuiClipboardChangeCallback& on_change;
 };
 
 extern std::optional<std::string_view> inferMIMEType(const std::string_view& content);

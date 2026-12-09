@@ -54,6 +54,10 @@ run_all_tests() {
     sh help.sh
     sh themes.sh
     sh languages.sh
+    if [ "${CLIPBOARD_REQUIREWAYLAND:-0}" = "1" ] && command -v python3 >/dev/null 2>&1
+    then
+        python3 wayland-data-control.py "$(command -v cb)"
+    fi
     sh x11.sh
     sh wayland.sh
 }
